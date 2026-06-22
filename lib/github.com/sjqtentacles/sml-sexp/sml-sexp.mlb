@@ -1,0 +1,6 @@
+(* sml-sexp: public library basis. Brings the `sexp` datatype, `SexpParser`,
+   and `SexpPretty` structures into scope for consumers. *)
+
+$(SML_LIB)/basis/basis.mlb
+
+sources.mlb

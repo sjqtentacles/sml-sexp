@@ -1,0 +1,5 @@
+package github.com/sjqtentacles/sml-sexp
+
+require {
+  github.com/sjqtentacles/sml-parsec
+}
