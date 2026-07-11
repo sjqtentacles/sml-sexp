@@ -225,6 +225,15 @@ struct
         ("'foo",    SexpPretty.toString (Quote (Atom "foo")))
       val () = checkString "toString quasiquote"
         ("`foo",    SexpPretty.toString (Quasiquote (Atom "foo")))
+      (* Literal expected strings, not a comparison against Real.toString --
+         that function is exactly what realToStr avoids, since it disagrees
+         between MLton and Poly/ML (e.g. "30" vs "30.0", "1E~3" vs "0.001"). *)
+      val () = checkString "toString real small magnitude"
+        ("0.001", SexpPretty.toString (Real 0.001))
+      val () = checkString "toString real integral"
+        ("3.0",   SexpPretty.toString (Real 3.0))
+      val () = checkString "toString real negative"
+        ("-1.5",  SexpPretty.toString (Real ~1.5))
       val () = checkString "toString unquote"
         (",x",      SexpPretty.toString (Unquote (Atom "x")))
       val () = checkString "toString unquote-splicing"
