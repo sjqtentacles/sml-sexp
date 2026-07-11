@@ -81,6 +81,41 @@ val sexp = case SexpParser.fromString src of
 val () = print (SexpPretty.toStringIndent 2 sexp ^ "\n")
 ```
 
+## Example
+
+`make example` builds and runs [`examples/demo.sml`](examples/demo.sml), which
+parses several representative s-expressions (a `define` form, a quoted list,
+a string with escapes, a real literal), pretty-prints them back, exercises
+`fromStringMany` and `sexpEq`, and shows the indented printer (output is
+byte-identical under MLton and Poly/ML):
+
+```
+sml-sexp demo
+  (define (square x) (* x x))
+    => (define (square x) (* x x))
+  '(1 2 3)
+    => '(1 2 3)
+  "a string with \"quotes\""
+    => "a string with \"quotes\""
+  3.5
+    => 3.5
+
+fromStringMany "1 2 3":
+  [1, 2, 3]
+
+sexpEq(original, reparsed pretty-print) = true
+
+toStringIndent 2 "(a (b c) 42)":
+(
+  a
+  (
+    b
+    c
+  )
+  42
+)
+```
+
 ## Building
 
 ```
