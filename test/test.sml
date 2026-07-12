@@ -256,5 +256,55 @@ struct
       val () = checkBool "toStringIndent round-trips"
         (true, sexpEq (mustParse indented, prog))
 
+      (* ============================================= *)
+      val () = section "sexp: properties (sml-check, seed 0wx1)"
+      (* ============================================= *)
+      val seed : Check.seed = 0wx1
+
+      (* Small recursive s-expression generator, capped at depth 3, covering
+         only Atom/Int/Str/List. Real/Quote/Quasiquote/Unquote/UnquoteSplice
+         are deliberately skipped (avoids float-precision and read-macro
+         edge cases). At depth 0 only leaves are emitted, guaranteeing
+         termination. *)
+
+      (* Atom: a short lowercase-letter string that always starts with a
+         letter -- a token starting with a digit would be classified as an
+         Int by the tokenizer, not an Atom. *)
+      fun genAtom () : sexp Check.gen =
+        Check.bind (Check.charRange (#"a", #"z")) (fn c0 =>
+        Check.bind (Check.stringOf (Check.charRange (#"a", #"z"))) (fn tail =>
+        Check.pure (Atom (String.str c0 ^ tail))))
+
+      fun genInt () : sexp Check.gen =
+        Check.map (Int o IntInf.fromInt) (Check.choose (~1000, 1000))
+
+      fun genStr () : sexp Check.gen =
+        Check.map Str (Check.stringOf Check.char)
+
+      fun genLeaf () : sexp Check.gen =
+        Check.oneof [genAtom (), genInt (), genStr ()]
+
+      fun genSexp depth : sexp Check.gen =
+        if depth <= 0 then genLeaf ()
+        else
+          Check.oneof
+            [ genLeaf ()
+            , Check.bind (Check.choose (0, 3)) (fn n =>
+                Check.map List (Check.listOfLen n (genSexp (depth - 1))))
+            ]
+
+      val genSexpValue = genSexp 3
+
+      val () =
+        Harness.check "prop: parse (toString v) = SOME v (via sexpEq)"
+          (case Check.quickCheck
+                  (Check.forAll genSexpValue SexpPretty.toString
+                     (fn v =>
+                        case SexpParser.fromString (SexpPretty.toString v) of
+                          CharParsec.Ok v' => sexpEq (v, v')
+                        | CharParsec.Err _ => false)) of
+               Check.Passed _ => true
+             | Check.Failed _ => false)
+
     in () end
 end
