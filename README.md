@@ -1,5 +1,7 @@
 # sml-sexp
 
+[![CI](https://github.com/sjqtentacles/sml-sexp/actions/workflows/ci.yml/badge.svg)](https://github.com/sjqtentacles/sml-sexp/actions/workflows/ci.yml)
+
 S-expression datum reader/writer for Standard ML.  Parses Common Lisp / Scheme
 style S-expressions (atoms, integers, reals, strings, lists, quote, quasiquote,
 unquote, unquote-splicing) and pretty-prints them back.  Built on
