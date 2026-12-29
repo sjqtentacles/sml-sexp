@@ -133,9 +133,19 @@ fun realOf tok =
       in SOME (if String.isPrefix "~" m then ~v else v) end
   end
 
+(* The R7RS names of the reals that are not finite. *)
+fun nonFinite tok =
+  case tok of
+    "+inf.0" => SOME Real.posInf
+  | "-inf.0" => SOME Real.negInf
+  | "+nan.0" => SOME (Real.posInf - Real.posInf)
+  | "-nan.0" => SOME (Real.posInf - Real.posInf)
+  | _        => NONE
+
 fun classifyTok raw =
   let val normed = normSign raw
   in
+    case nonFinite raw of SOME r => Real r | NONE =>
     case shapeOf raw of
       IntShape =>
         (case IntInf.fromString normed of
@@ -228,18 +238,43 @@ and pStr () =
   failIf (badEscape ()) "escape out of range" (char #"\"" <?> "closing '\"'") >>
   return (Str (implode chars)))
 
+(* An R7RS |quoted| symbol: any text, with \| \\ \" \a \b \t \n \r and \xH..;
+   escapes.  Always an atom, whatever is between the bars. *)
+and barHex () =
+  char #"x" >> many1 (sat Char.isHexDigit) >>= (fn ds =>
+  (char #";" <?> "';' after a \\x escape") >>
+  let
+    (* stops growing past the last character code *)
+    val n = List.foldl (fn (d, n) => Int.min (256, n * 16 + hexDigitVal d)) 0 ds
+  in if n > 255 then fail "escape out of range" else return (Char.chr n) end)
+
+and barChar () =
+  sat (fn c => c <> #"|" andalso c <> #"\\")
+  <|>
+  (char #"\\" >>
+   (    delay barHex
+    <|> (char #"|"  >> return #"|")
+    <|> (char #"\\" >> return #"\\")
+    <|> (char #"\"" >> return #"\"")
+    <|> (char #"a"  >> return (Char.chr 7))
+    <|> (char #"b"  >> return #"\b")
+    <|> (char #"t"  >> return #"\t")
+    <|> (char #"n"  >> return #"\n")
+    <|> (char #"r"  >> return #"\r")
+    <|> fail "unknown escape in a |symbol|" ))
+
+and pBarAtom () =
+  char #"|" >> many (barChar ()) >>= (fn chars =>
+  (char #"|" <?> "closing '|'") >>
+  failIf (sat (not o isDelim)) "expected a delimiter after a |symbol|"
+         (return (Atom (implode chars))))
+
 and pAtomOrNum () =
   many1 (sat (fn c => not (isDelim c))) >>= (fn chars =>
     return (classifyTok (implode chars)))
 
 and pList () =
-  char #"(" >>
-  (* `try (delay pSexp)` defers construction (avoiding infinite recursion) AND
-     wraps each iteration in `try` so that if skipWS inside pSexp consumes the
-     newline/indent before a closing ')' and then choice fails, the position is
-     reset rather than propagating "consumed-then-failed" through `many`. *)
-  many (try (delay pSexp)) >>= (fn items =>
-  skipWS () >>
+  char #"(" >> pItems () >>= (fn items =>
   unlessOpener (char #")" <?> "closing ')'") >>
   return (List items))
 
@@ -249,14 +284,25 @@ and pQuote () =
 and pQuasiquote () =
   char #"`" >> delay pSexp >>= (fn s => return (Quasiquote s))
 
+(* ",@" is one token (`string` does not consume a lone ","); a space keeps an
+   atom that starts with @ apart, as in ", @x" *)
 and pUnquoteSplice () =
-  try (string ",@" >> delay pSexp >>= (fn s => return (UnquoteSplice s)))
+  string ",@" >> delay pSexp >>= (fn s => return (UnquoteSplice s))
 
 and pUnquote () =
   char #"," >> delay pSexp >>= (fn s => return (Unquote s))
 
-and pSexp () =
-  skipWS () >> unlessOpener (
+(* Zero or more expressions with the blanks around them.  Blanks are skipped
+   after each one, so that an iteration consumes nothing only where no
+   expression starts; an error inside an expression is reported as it is. *)
+and pItems () =
+  skipWS () >>
+  many (delay pDatum >>= (fn s => skipWS () >> return s))
+
+and pSexp () = skipWS () >> pDatum ()
+
+and pDatum () =
+  unlessOpener (
   (* All alternatives are wrapped in `delay` so building the choice does not
      eagerly evaluate the sub-parsers (which would recurse back into pSexp). *)
   choice
@@ -266,6 +312,7 @@ and pSexp () =
     , delay pUnquoteSplice
     , delay pUnquote
     , delay pStr
+    , delay pBarAtom
     , delay pAtomOrNum
     ])
 
@@ -278,11 +325,9 @@ fun atEnd () = skipWS () >> unlessOpener eof
 fun fromString s =
   runParser (pSexp () <* atEnd ()) s
 
-(* Parse zero or more s-expressions from the whole string.
-   `try` ensures that if pSexp consumes whitespace/comments then fails
-   (e.g. a trailing line comment at EOF), many can stop cleanly. *)
+(* Parse zero or more s-expressions from the whole string. *)
 fun fromStringMany s =
-  runParser (many (try (pSexp ())) <* atEnd ()) s
+  runParser (pItems () <* atEnd ()) s
 
 end (* SexpParser *)
 
@@ -308,9 +353,9 @@ fun intToStr i = fixSign (IntInf.toString i)
    (matching this function's prior contract for otherwise-integral reals,
    which the parser round-trip relies on). *)
 fun realToStr r =
-  if Real.isNan r then "nan"
-  else if Real.== (r, Real.posInf) then "inf"
-  else if Real.== (r, Real.negInf) then "-inf"
+  if Real.isNan r then "+nan.0"
+  else if Real.== (r, Real.posInf) then "+inf.0"
+  else if Real.== (r, Real.negInf) then "-inf.0"
   else
     let
       val neg = Real.signBit r
@@ -385,9 +430,29 @@ fun escapeStr s =
     String.concat (List.map esc (explode s))
   end
 
+(* An atom as it is where that reads back as the same atom, else |quoted|. *)
+fun atomToStr s =
+  let
+    fun hex n = (if n < 16 then "" else hex (n div 16))
+                ^ String.str (String.sub ("0123456789abcdef", n mod 16))
+    fun esc c =
+      case c of
+        #"|"  => "\\|"
+      | #"\\" => "\\\\"
+      | _ => if Char.ord c < 32 orelse Char.ord c = 127
+             then "\\x" ^ hex (Char.ord c) ^ ";"
+             else String.str c
+    val plain =
+      s <> "" andalso not (CharVector.exists SexpParser.isDelim s)
+      andalso not (String.isPrefix "|" s) andalso not (String.isPrefix "#|" s)
+      andalso (case SexpParser.classifyTok s of Atom _ => true | _ => false)
+  in
+    if plain then s else "|" ^ String.translate esc s ^ "|"
+  end
+
 fun toString sexp =
   case sexp of
-    Atom s          => s
+    Atom s          => atomToStr s
   | Int i           => intToStr i
   | Real r          => realToStr r
   | Str s           => "\"" ^ escapeStr s ^ "\""
@@ -395,12 +460,17 @@ fun toString sexp =
   | List xs         => "(" ^ String.concatWith " " (List.map toString xs) ^ ")"
   | Quote x         => "'" ^ toString x
   | Quasiquote x    => "`" ^ toString x
-  | Unquote x       => "," ^ toString x
+  | Unquote x       =>
+      (* ",@" would read as unquote-splicing *)
+      let val s = toString x
+      in (if String.isPrefix "@" s then ", " else ",") ^ s end
   | UnquoteSplice x => ",@" ^ toString x
 
-(* Indented multi-line printer; `indent` spaces per nesting level. *)
+(* Indented multi-line printer; `indent` spaces per nesting level (none if it
+   is negative). *)
 fun toStringIndent indent sexp =
   let
+    val indent = Int.max (0, indent)
     fun pp depth s =
       case s of
         List [] => "()"
