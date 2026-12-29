@@ -248,6 +248,114 @@ struct
       val () = checkBool "roundtrip nested"   (true, roundtrip "((a b) (c (d e)))")
       val () = checkBool "roundtrip many"     (true, roundtripMany "(a b) (c d) 42")
 
+      (* ============================================= *)
+      val () = section "tokens that only start like numbers"
+      (* ============================================= *)
+
+      fun checkAtom s = checkSexp ("atom " ^ s) (Atom s) (mustParse s)
+      val () = List.app checkAtom
+        [ "1+", "12abc", "1.2.3", "3e", "3e+", "0x1F", "1/2", "-", ".", "...", "-.", "+-5"
+        , "1e5x", "e5", ".e5", "--1", "inf", "nan", "infinity" ]
+      val () = checkSexp "1+ in a list" (List [Atom "1+", Atom "n"]) (mustParse "(1+ n)")
+      val () = checkSexp "plus sign"      (Int 5)      (mustParse "+5")
+      val () = checkSexp "tilde sign"     (Int ~5)     (mustParse "~5")
+      val () = checkSexp "leading point"  (Real 0.5)   (mustParse ".5")
+      val () = checkSexp "trailing point" (Real 3.0)   (mustParse "3.")
+      val () = checkSexp "negative exponent" (Real ~0.025) (mustParse "-2.5e-2")
+      val () = List.app
+        (fn (s, r) => checkSexp ("reads " ^ s) (Real r) (mustParse s))
+        [ ("1.e5", 1E5), ("1.E-2", 0.01), ("-1.e+2", ~100.0), (".5e3", 500.0), ("+.5E1", 5.0)
+        , ("1e007", 1E7), ("1e0", 1.0), ("1e~2", 0.01), ("1e0000000000000000003", 1000.0)
+        , ("1e99999999999999999999", Real.posInf), ("-1e99999999999999999999", Real.negInf)
+        , ("1e-99999999999999999999", 0.0), ("0.0e99999999999999999999", 0.0)
+        , ("1e999999999", Real.posInf), ("1e-999999999", 0.0) ]
+      val () = checkSexp "upper-case exponent" (Real 2500.0) (mustParse "2.5E+3")
+
+      (* ============================================= *)
+      val () = section "decimal escapes"
+      (* ============================================= *)
+
+      fun errAt s =
+        case parse s of
+          CharParsec.Err e => (#line (#pos e), #col (#pos e), CharParsec.errorToString e)
+        | CharParsec.Ok _  => (0, 0, "Ok")
+      val () = checkSexp "\\065 is A" (Str "A") (mustParse "\"\\065\"")
+      val () = checkSexp "\\000 is NUL" (Str "\000") (mustParse "\"\\000\"")
+      val () = checkSexp "\\0 is NUL" (Str "\000") (mustParse "\"\\0\"")
+      val () = checkSexp "\\0 before one digit" (Str "\0007") (mustParse "\"\\07\"")
+      val () = checkSexp "\\255" (Str "\255") (mustParse "\"\\255\"")
+      val () = checkString "\\256 is an error"
+        ("parse error at line 1, column 3: escape out of range", #3 (errAt "\"a\\256\""))
+      val () = checkString "\\999 is an error"
+        ("parse error at line 1, column 2: escape out of range", #3 (errAt "\"\\999\""))
+      val () = checkBool "\\999 inside a list is an error" (true, isErr (parse "(\"\\999\")"))
+      val every = Str (CharVector.tabulate (256, Char.chr))
+      val () = checkSexp "all 256 characters round-trip" every
+        (mustParse (SexpPretty.toString every))
+
+      (* ============================================= *)
+      val () = section "equality of reals"
+      (* ============================================= *)
+
+      val nan = Real.posInf - Real.posInf
+      val () = checkBool "NaN and 1.0" (false, sexpEq (Real nan, Real 1.0))
+      val () = checkBool "1.0 and NaN" (false, sexpEq (Real 1.0, Real nan))
+      val () = checkBool "NaN and NaN" (true, sexpEq (Real nan, Real nan))
+      val () = checkBool "0.0 and -0.0" (true, sexpEq (Real 0.0, Real ~0.0))
+
+      (* ============================================= *)
+      val () = section "fromString takes the whole input"
+      (* ============================================= *)
+
+      val () = checkBool "two values" (true, isErr (parse "1 2"))
+      val () = checkBool "extra close paren" (true, isErr (parse "(a))"))
+      val () = checkBool "empty input" (true, isErr (parse ""))
+      val () = checkString "the error names the end of input"
+        ("parse error at line 1, column 3: expected end of input", #3 (errAt "1 2"))
+      val () = checkString "an open list still asks for its close paren"
+        ("parse error at line 1, column 5: expected closing ')'", #3 (errAt "(1 2"))
+      val () = checkSexp "trailing space and comments" (Int 1)
+        (mustParse " 1 #| x |# ; y\n ")
+
+      (* ============================================= *)
+      val () = section "nested and unterminated block comments"
+      (* ============================================= *)
+
+      val () = checkSexp "nested" (Int 42) (mustParse "#| a #| b |# c |# 42")
+      val () = checkSexp "nested twice, no spaces" (Int 42)
+        (mustParse "#|#|#||#|#|#42")
+      val () = checkSexp "bars and hashes inside" (Int 42) (mustParse "#|| # | ## ||# 42")
+      val () = checkSexp "comment before a close paren" (List [Atom "a"])
+        (mustParse "(a #| b |# )")
+      val () = checkSexp "a bar inside an atom" (Atom "a#|b") (mustParse "a#|b")
+      val () = checkString "unterminated"
+        ("parse error at line 1, column 3: unterminated block comment",
+         case parseMany "1 #| oops" of
+           CharParsec.Err e => CharParsec.errorToString e
+         | CharParsec.Ok _  => "Ok")
+      val () = checkString "unterminated before the value"
+        ("parse error at line 1, column 1: unterminated block comment", #3 (errAt "#| oops"))
+      val () = checkString "unterminated in a list"
+        ("parse error at line 1, column 4: unterminated block comment", #3 (errAt "(a #| b)"))
+      val () = checkBool "inner comment closed, outer not"
+        (true, isErr (parseMany "#| a #| b |# 42"))
+
+      (* ============================================= *)
+      val () = section "printing reals"
+      (* ============================================= *)
+
+      fun checkReal' (r, s) =
+        ( checkString ("prints " ^ s) (s, SexpPretty.toString (Real r))
+        ; checkSexp ("reads " ^ s) (Real r) (mustParse s) )
+      val () = List.app checkReal'
+        [ (1.0 / 3.0, "0.3333333333333333"), (~1.0 / 3.0, "-0.3333333333333333")
+        , (10.0 / 3.0, "3.3333333333333335"), (1E~20, "1e-20"), (~1.5E~20, "-1.5e-20")
+        , (1.0 / 3.0E5, "0.0000033333333333333333"), (1.0 / 3.0E8, "3.3333333333333334e-9")
+        , (0.1, "0.1"), (0.1 + 0.2, "0.30000000000000004") ]
+      val () = checkString "negative zero" ("-0.0", SexpPretty.toString (Real ~0.0))
+      val () = checkBool "negative zero reads back with its sign"
+        (true, case mustParse "-0.0" of Real r => Real.signBit r | _ => false)
+
       (* toStringIndent round-trip *)
       val prog = List [Atom "define", Atom "x",
                        List [Atom "lambda", List [Atom "y"],

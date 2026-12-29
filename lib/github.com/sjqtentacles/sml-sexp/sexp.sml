@@ -21,10 +21,13 @@ datatype sexp
   | UnquoteSplice of sexp
 
 (* Structural equality.  `real` is not an SML equality type, so we cannot
-   use `=` directly on `sexp` values that contain `Real`. *)
+   use `=` directly on `sexp` values that contain `Real`.  NaN equals NaN here
+   and nothing else; `Real.compare` would raise on it. *)
+fun realEq (a, b) = Real.== (a, b) orelse (Real.isNan a andalso Real.isNan b)
+
 fun sexpEq (Atom s1,           Atom s2)           = s1 = s2
   | sexpEq (Int i1,            Int i2)            = i1 = i2
-  | sexpEq (Real r1,           Real r2)           = Real.compare (r1, r2) = EQUAL
+  | sexpEq (Real r1,           Real r2)           = realEq (r1, r2)
   | sexpEq (Str s1,            Str s2)            = s1 = s2
   | sexpEq (List xs1,          List xs2)          =
       ListPair.allEq sexpEq (xs1, xs2)
@@ -71,37 +74,101 @@ fun normSign s =
   then "~" ^ String.extract (s, 1, NONE)
   else s
 
-(* Does the token string look like a floating-point literal? *)
-fun looksLikeFloat s =
+(* Is the whole token a number?  The Basis scanners read a numeric prefix and
+   ignore the rest, so the token's shape is checked first:
+     integer  sign? digit+
+     real     sign? (digit+ [. digit*] | . digit+) ([eE] sign? digit+)?
+   where a sign is -, + or SML's ~. *)
+datatype shape = IntShape | RealShape | OtherShape
+
+fun shapeOf s =
   let
-    val body =
-      if String.size s > 0 andalso
-         (String.sub (s, 0) = #"-" orelse String.sub (s, 0) = #"~"
-          orelse String.sub (s, 0) = #"+")
-      then String.extract (s, 1, NONE)
-      else s
-    fun check []        = false
-      | check (c :: cs) = c = #"." orelse c = #"e" orelse c = #"E"
-                          orelse check cs
-  in check (explode body) end
+    fun isSign c = c = #"-" orelse c = #"+" orelse c = #"~"
+    fun dropSign cs = case cs of c :: rest => if isSign c then rest else cs | [] => []
+    (* the number of leading digits, and what follows them *)
+    fun digits cs =
+      let fun go (n, c :: rest) = if Char.isDigit c then go (n + 1, rest) else (n, c :: rest)
+            | go (n, [])        = (n, [])
+      in go (0, cs) end
+    fun exponent cs =
+      case cs of
+        [] => true
+      | c :: rest =>
+          (c = #"e" orelse c = #"E") andalso
+          (case digits (dropSign rest) of (n, []) => n > 0 | _ => false)
+    val (whole, rest) = digits (dropSign (explode s))
+    val (fraction, tail) =
+      case rest of #"." :: more => digits more | _ => (0, rest)
+  in
+    if whole + fraction = 0 then OtherShape
+    else if List.null rest then IntShape
+    else if exponent tail then RealShape
+    else OtherShape
+  end
+
+(* The value of a RealShape token.  The Basis scanner stops at a point with no
+   digit after it, so "1.e5" is read as "1.0e5".  An exponent of more than nine
+   digits is settled here: the scanner may raise Overflow on one that does not
+   fit an int, and any such number is infinite or zero. *)
+fun realOf tok =
+  let
+    val (mantissa, rest) =
+      Substring.splitl (fn c => c <> #"e" andalso c <> #"E") (Substring.full tok)
+    val m = Substring.string mantissa
+    val m = if String.isSuffix "." m then m ^ "0" else m
+    val (sign, digits) =
+      Substring.splitl (fn c => not (Char.isDigit c)) (Substring.triml 1 rest)
+    val digits = Substring.string (Substring.dropl (fn c => c = #"0") digits)
+    val negative = CharVector.exists (fn c => c = #"-" orelse c = #"~") (Substring.string sign)
+  in
+    if Substring.isEmpty rest then Real.fromString m
+    else if String.size digits <= 9 then
+      Real.fromString (m ^ "E" ^ (if negative then "~" else "")
+                       ^ (if digits = "" then "0" else digits))
+    else
+      let
+        val zero = negative
+                   orelse CharVector.all (fn c => c = #"0" orelse not (Char.isDigit c)) m
+        val v = if zero then 0.0 else Real.posInf
+      in SOME (if String.isPrefix "~" m then ~v else v) end
+  end
 
 fun classifyTok raw =
   let val normed = normSign raw
   in
-    if looksLikeFloat raw then
-      case Real.fromString normed of
-        SOME r => Real r
-      | NONE   =>
-          (case IntInf.fromString normed of
-             SOME i => Int i
-           | NONE   => Atom raw)
-    else
-      case IntInf.fromString normed of
-        SOME i => Int i
-      | NONE   => Atom raw
+    case shapeOf raw of
+      IntShape =>
+        (case IntInf.fromString normed of
+           SOME i => Int i
+         | NONE   => Atom raw)
+    | RealShape =>
+        (case realOf normed of
+           SOME r => Real r
+         | NONE   => Atom raw)
+    | OtherShape => Atom raw
   end
 
 (* ---- comment / whitespace --------------------------------------------- *)
+
+(* Fail with [msg], without consuming, where p would succeed; otherwise go on
+   with [next], whose own error messages are left as they are. *)
+fun failIf p msg next =
+  ((notFollowedBy p >> return false) <|> return true) >>= (fn found =>
+    if found then fail msg else next)
+
+(* A #|...|# block comment; these nest (SRFI 30). *)
+fun blockComment () =
+  string "#|" >>
+  skipMany
+    (   (sat (fn c => c <> #"#" andalso c <> #"|") >> return ())
+    <|> delay blockComment
+    <|> (notFollowedBy (string "|#") >> anyChar >> return ())
+    ) >>
+  string "|#" >> return ()
+
+(* skipWS stops at an opener only when its comment never ends, so whatever
+   comes after a skipWS is wrapped in this to say so. *)
+fun unlessOpener next = failIf (string "#|") "unterminated block comment" next
 
 (* Skip zero or more spaces, ; line comments, or #|...|# block comments.
    All alternatives must have type `unit parser` for <|> to typecheck. *)
@@ -109,7 +176,7 @@ fun skipWS () =
   skipMany
     (   (sat Char.isSpace >> return ())
     <|> (char #";" >> skipMany (sat (fn c => c <> #"\n")))
-    <|> try (string "#|" >> manyTill anyChar (try (string "|#")) >> return ())
+    <|> try (blockComment ())
     )
 
 (* ---- mutually recursive parser group ---------------------------------- *)
@@ -117,8 +184,23 @@ fun skipWS () =
 (* All pXxx functions must be in one `fun ... and ...` block so they can
    reference each other without forward declarations. *)
 
+(* \NNN three-digit decimal escape, after the backslash *)
+fun decimalEscape () =
+  digit >>= (fn d1 =>
+  digit >>= (fn d2 =>
+  digit >>= (fn d3 =>
+    return ( (Char.ord d1 - Char.ord #"0") * 100
+           + (Char.ord d2 - Char.ord #"0") * 10
+           + (Char.ord d3 - Char.ord #"0") ))))
+
+fun badEscape () =
+  char #"\\" >> decimalEscape () >>= (fn n =>
+    if n > 255 then return () else fail "")
+
 fun strChar () =
-  (char #"\\" >>
+  sat (fn c => c <> #"\"" andalso c <> #"\\")
+  <|>
+  (notFollowedBy (badEscape ()) >> char #"\\" >>
    choice
      [ char #"n"  >> return #"\n"
      , char #"t"  >> return #"\t"
@@ -129,27 +211,21 @@ fun strChar () =
      , char #"b"  >> return #"\b"
      , char #"f"  >> return (Char.chr 12)
      , char #"v"  >> return (Char.chr 11)
+     (* before \0, which is a prefix of it *)
+     , try (decimalEscape () >>= (fn n => return (Char.chr n)))
      , char #"0"  >> return (Char.chr 0)
      (* \xHH hex escape (two hex digits) *)
      , try (char #"x" >>
             sat Char.isHexDigit >>= (fn h1 =>
             sat Char.isHexDigit >>= (fn h2 =>
               return (Char.chr (hexDigitVal h1 * 16 + hexDigitVal h2)))))
-     (* \NNN three-digit decimal escape *)
-     , try (digit >>= (fn d1 =>
-            digit >>= (fn d2 =>
-            digit >>= (fn d3 =>
-              return (Char.chr ( (Char.ord d1 - Char.ord #"0") * 100
-                               + (Char.ord d2 - Char.ord #"0") * 10
-                               + (Char.ord d3 - Char.ord #"0") ))))))
      , anyChar   (* catch-all: pass through as-is *)
      ])
-  <|> sat (fn c => c <> #"\"" andalso c <> #"\\")
 
 and pStr () =
   char #"\"" >>
   many (strChar ()) >>= (fn chars =>
-  (char #"\"" <?> "closing '\"'") >>
+  failIf (badEscape ()) "escape out of range" (char #"\"" <?> "closing '\"'") >>
   return (Str (implode chars)))
 
 and pAtomOrNum () =
@@ -164,7 +240,7 @@ and pList () =
      reset rather than propagating "consumed-then-failed" through `many`. *)
   many (try (delay pSexp)) >>= (fn items =>
   skipWS () >>
-  (char #")" <?> "closing ')'") >>
+  unlessOpener (char #")" <?> "closing ')'") >>
   return (List items))
 
 and pQuote () =
@@ -180,7 +256,7 @@ and pUnquote () =
   char #"," >> delay pSexp >>= (fn s => return (Unquote s))
 
 and pSexp () =
-  skipWS () >>
+  skipWS () >> unlessOpener (
   (* All alternatives are wrapped in `delay` so building the choice does not
      eagerly evaluate the sub-parsers (which would recurse back into pSexp). *)
   choice
@@ -191,18 +267,22 @@ and pSexp () =
     , delay pUnquote
     , delay pStr
     , delay pAtomOrNum
-    ]
+    ])
 
 (* ---- public API ------------------------------------------------------- *)
 
+(* Nothing but whitespace and comments up to the end of the input. *)
+fun atEnd () = skipWS () >> unlessOpener eof
+
+(* Parse exactly one s-expression, which must be the whole string. *)
 fun fromString s =
-  runParser (skipWS () >> pSexp ()) s
+  runParser (pSexp () <* atEnd ()) s
 
 (* Parse zero or more s-expressions from the whole string.
    `try` ensures that if pSexp consumes whitespace/comments then fails
    (e.g. a trailing line comment at EOF), many can stop cleanly. *)
 fun fromStringMany s =
-  runParser (many (try (pSexp ())) <* (skipWS () >> eof)) s
+  runParser (many (try (pSexp ())) <* atEnd ()) s
 
 end (* SexpParser *)
 
@@ -222,8 +302,9 @@ fun intToStr i = fixSign (IntInf.toString i)
 (* Deterministic real formatting: Real.toString differs between MLton and
    Poly/ML (e.g. "30" vs "30.0"). Searches Real.fmt FIX(0), FIX(1), ... for
    the first fixed-decimal rendering that reparses to the same real
-   (Real.fmt is byte-identical across both compilers); falls back to
-   scientific notation past 15 fixed digits. Always keeps a decimal point
+   (Real.fmt is byte-identical across both compilers).  Past 15 fixed digits
+   it takes the shortest significant digits that reparse, written out in full
+   down to 1e-7 and as `1.5e-20` below that. Always keeps a decimal point
    (matching this function's prior contract for otherwise-integral reals,
    which the parser round-trip relies on). *)
 fun realToStr r =
@@ -232,7 +313,7 @@ fun realToStr r =
   else if Real.== (r, Real.negInf) then "-inf"
   else
     let
-      val neg = r < 0.0
+      val neg = Real.signBit r
       val a = Real.abs r
       fun tryDigits n =
         if n > 15 then NONE
@@ -242,10 +323,37 @@ fun realToStr r =
                  SOME a' => if Real.== (a', a) then SOME s else tryDigits (n + 1)
                | NONE => tryDigits (n + 1)
           end
+      (* the digits and exponent of the shortest SCI rendering that reparses *)
+      fun shortest n =
+        let
+          val s = Real.fmt (StringCvt.SCI (SOME n)) a
+          val same = case Real.fromString s of
+                       SOME a' => Real.== (a', a)
+                     | NONE => false
+        in
+          if n < 16 andalso not same then shortest (n + 1)
+          else
+            let val (mantissa, rest) = Substring.splitl (fn c => c <> #"E") (Substring.full s)
+            in ( String.translate (fn #"." => "" | c => String.str c)
+                                  (Substring.string mantissa)
+               , valOf (Int.fromString (Substring.string (Substring.triml 1 rest))) )
+            end
+        end
+      fun scientific () =
+        let
+          val (digits, e) = shortest 0
+          val more = String.extract (digits, 1, NONE)
+        in
+          if e < 0 andalso e >= ~7 then
+            "0." ^ CharVector.tabulate (~1 - e, fn _ => #"0") ^ digits
+          else
+            String.substring (digits, 0, 1) ^ (if more = "" then "" else "." ^ more)
+            ^ (if e = 0 then "" else "e" ^ fixSign (Int.toString e))
+        end
       val body =
         case tryDigits 0 of
             SOME s => s
-          | NONE => fixSign (Real.fmt (StringCvt.SCI (SOME 16)) a)
+          | NONE => scientific ()
       fun hasDecOrExp []        = false
         | hasDecOrExp (c :: cs) = c = #"." orelse c = #"e" orelse c = #"E"
                                    orelse hasDecOrExp cs
