@@ -106,6 +106,30 @@ fun shapeOf s =
     else OtherShape
   end
 
+(* Real.fromString, but right on Poly/ML 5.9.2 for arm64 too: that returns
+   half the value of many decimals that round to a power of two, such as
+   2.220446049250313E~16 or 9223372036854775808.0. Text cut to 3 significant
+   digits is not misread and is at most 1% low, which is enough to tell. Where
+   Real.fromString is right this changes nothing. *)
+fun realFromString s =
+  case Real.fromString s of
+    NONE => NONE
+  | SOME r =>
+      if not (Real.== (Real.abs (#man (Real.toManExp r)), 0.5)) then SOME r
+      else
+        let
+          fun cut (_, []) = []
+            | cut (n, c :: cs) =
+                if c = #"e" orelse c = #"E" then c :: cs
+                else if not (Char.isDigit c) orelse (n = 0 andalso c = #"0")
+                then c :: cut (n, cs)
+                else (if n < 3 then c else #"0") :: cut (n + 1, cs)
+        in
+          case Real.fromString (String.implode (cut (0, String.explode s))) of
+            SOME low => if Real.abs low > 1.5 * Real.abs r then SOME (2.0 * r) else SOME r
+          | NONE => SOME r
+        end
+
 (* The value of a RealShape token.  The Basis scanner stops at a point with no
    digit after it, so "1.e5" is read as "1.0e5".  An exponent of more than nine
    digits is settled here: the scanner may raise Overflow on one that does not
@@ -121,9 +145,9 @@ fun realOf tok =
     val digits = Substring.string (Substring.dropl (fn c => c = #"0") digits)
     val negative = CharVector.exists (fn c => c = #"-" orelse c = #"~") (Substring.string sign)
   in
-    if Substring.isEmpty rest then Real.fromString m
+    if Substring.isEmpty rest then realFromString m
     else if String.size digits <= 9 then
-      Real.fromString (m ^ "E" ^ (if negative then "~" else "")
+      realFromString (m ^ "E" ^ (if negative then "~" else "")
                        ^ (if digits = "" then "0" else digits))
     else
       let
@@ -364,7 +388,7 @@ fun realToStr r =
         if n > 15 then NONE
         else
           let val s = Real.fmt (StringCvt.FIX (SOME n)) a
-          in case Real.fromString s of
+          in case SexpParser.realFromString s of
                  SOME a' => if Real.== (a', a) then SOME s else tryDigits (n + 1)
                | NONE => tryDigits (n + 1)
           end
@@ -372,7 +396,7 @@ fun realToStr r =
       fun shortest n =
         let
           val s = Real.fmt (StringCvt.SCI (SOME n)) a
-          val same = case Real.fromString s of
+          val same = case SexpParser.realFromString s of
                        SOME a' => Real.== (a', a)
                      | NONE => false
         in

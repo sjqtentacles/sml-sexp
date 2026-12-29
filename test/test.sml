@@ -490,5 +490,10 @@ struct
                Check.Passed _ => true
              | Check.Failed _ => false)
 
+      (* Poly/ML 5.9.2 reads these decimals as half their value. *)
+      val () = checkString "toString 2^63" ("9223372036854775808.0", SexpPretty.toString (Real (Math.pow (2.0, 63.0))))
+      val () = check "reads 2.220446049250313e-16 exactly"
+                 (case mustParse "2.220446049250313e-16" of
+                      Real r => Real.== (r, Math.pow (2.0, ~52.0)) | _ => false)
     in () end
 end
