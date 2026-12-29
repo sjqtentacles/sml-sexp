@@ -37,15 +37,17 @@ structure SexpParser : sig
 end
 ```
 
-- **`fromString s`** — parse exactly one S-expression from `s`.
+- **`fromString s`** — parse exactly one S-expression from `s`; anything after
+  it other than whitespace and comments is an error.
 - **`fromStringMany s`** — parse zero or more S-expressions from `s`;
   requires the whole input to be consumed (mod trailing whitespace/comments).
 
 Both functions handle:
 - `;` line comments (Lisp style)
-- `#| … |#` block comments (SRFI-30 style)
+- `#| … |#` block comments (SRFI-30 style, nesting)
 - Integer literals (`42`, `-7`, large `IntInf` values)
 - Floating-point literals (`3.14`, `-1.5e3`)
+- A token is a number only if all of it is one: `1+` and `12abc` are atoms
 - String literals with standard escape sequences (`\n`, `\t`, `\r`, `\\`,
   `\"`, `\a`, `\b`, `\f`, `\v`, `\0`, `\xHH`, `\NNN`)
 - Quote abbreviations: `'x` → `Quote x`, `` `x `` → `Quasiquote x`,
