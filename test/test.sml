@@ -356,6 +356,82 @@ struct
       val () = checkBool "negative zero reads back with its sign"
         (true, case mustParse "-0.0" of Real r => Real.signBit r | _ => false)
 
+      (* ============================================= *)
+      val () = section "reals that are not finite"
+      (* ============================================= *)
+
+      val () = List.app checkReal'
+        [ (Real.posInf, "+inf.0"), (Real.negInf, "-inf.0"), (nan, "+nan.0") ]
+      val () = checkSexp "reads -nan.0" (Real nan) (mustParse "-nan.0")
+      val () = List.app checkAtom
+        [ "inference", "infinite", "nanometer", "-inf", "inf.0", "+inf.05", "+inf.", "nan.0" ]
+
+      (* ============================================= *)
+      val () = section "atoms that need quoting"
+      (* ============================================= *)
+
+      fun checkPrint (x, s) =
+        ( checkString ("prints " ^ s) (s, SexpPretty.toString x)
+        ; checkBool ("reads back " ^ s) (true,
+            case parse s of CharParsec.Ok y => sexpEq (x, y) | CharParsec.Err _ => false) )
+      val () = List.app checkPrint
+        [ (Atom "a b", "|a b|"), (Atom "42", "|42|"), (Atom "-1.5e3", "|-1.5e3|")
+        , (Atom "", "||"), (Atom "+inf.0", "|+inf.0|"), (Atom "(", "|(|")
+        , (Atom "'x", "|'x|"), (Atom ";c", "|;c|"), (Atom "|", "|\\||")
+        , (Atom "#|", "|#\\||"), (Atom "a \\ b", "|a \\\\ b|"), (Atom "a\n\127", "|a\\xa;\\x7f;|")
+        , (List [Atom "a b", Quote (Atom "")], "(|a b| '||)")
+        , (Unquote (Atom "@x"), ", @x"), (Unquote (Atom "x@"), ",x@")
+        , (UnquoteSplice (Atom "@x"), ",@@x") ]
+      (* these are printed as they are *)
+      val () = List.app (fn s => checkPrint (Atom s, s))
+        [ "a|b", "a#|b", "a\\b", "1+", "...", "@x", "\206\187", "#t" ]
+      val () = checkSexp "escapes between bars" (Atom "A|\\\"\a\b\t\n\r\255")
+        (mustParse "|\\x41;\\|\\\\\\\"\\a\\b\\t\\n\\r\\x00FF;|")
+      val () = checkSexp "a list of them" (List [Atom "a", Atom "1", List []])
+        (mustParse "(|a| |1|())")
+      val () = checkBool "every one-character atom round-trips" (true,
+        List.all (fn i => let val a = Atom (String.str (Char.chr i))
+                          in case parse (SexpPretty.toString a) of
+                               CharParsec.Ok b => sexpEq (a, b) | _ => false end)
+                 (List.tabulate (256, fn i => i)))
+      val every = Atom (CharVector.tabulate (256, Char.chr))
+      val () = checkBool "all 256 characters in one atom" (true,
+        case parse (SexpPretty.toString every) of
+          CharParsec.Ok b => sexpEq (every, b) | _ => false)
+
+      (* ============================================= *)
+      val () = section "error positions"
+      (* ============================================= *)
+
+      fun errMany s =
+        case parseMany s of
+          CharParsec.Err e => CharParsec.errorToString e
+        | CharParsec.Ok _  => "Ok"
+      fun checkErr (s, want) = checkString ("error in " ^ s) ("parse error at line " ^ want, errMany s)
+      val () = List.app checkErr
+        [ ("(1 2", "1, column 5: expected closing ')'")
+        , ("1 (2\n (3 4)", "2, column 7: expected closing ')'")
+        , ("(a \"x", "1, column 6: expected closing '\"'")
+        , ("(a (b \"\\999\"))", "1, column 8: escape out of range")
+        , ("1 2)", "1, column 4: expected end of input")
+        , ("|a", "1, column 3: expected closing '|'")
+        , ("|a|b", "1, column 4: expected a delimiter after a |symbol|")
+        , ("|\\q|", "1, column 3: unknown escape in a |symbol|")
+        , ("|\\x41|", "1, column 6: expected ';' after a \\x escape")
+        , ("|\\x100;|", "1, column 8: escape out of range") ]
+      val () = checkBool "a huge \\x escape is an error" (true,
+        isErr (parse "|\\xffffffffffffffff41;|" handle Overflow => CharParsec.Ok (Int 0)))
+      val () = checkBool ",@ alone is an error" (true, isErr (parseMany ",@"))
+      val () = checkBool "(,@) is an error" (true, isErr (parse "(,@)"))
+      val () = checkSexp ", @x is an unquoted atom" (Unquote (Atom "@x")) (mustParse ", @x")
+      val () = checkSexp ",@ x splices" (UnquoteSplice (Atom "x")) (mustParse ",@ x")
+      val () = checkInt "blanks and comments around values" (3,
+        List.length (mustParseMany " 1 ; c\n (a #| b |# ) #| d |# 2 ; e"))
+
+      val () = checkString "a negative indent is no indent"
+        (SexpPretty.toStringIndent 0 (List [Atom "a", List [Atom "b"]]),
+         SexpPretty.toStringIndent ~1 (List [Atom "a", List [Atom "b"]]) handle Size => "Size")
+
       (* toStringIndent round-trip *)
       val prog = List [Atom "define", Atom "x",
                        List [Atom "lambda", List [Atom "y"],
@@ -414,5 +490,10 @@ struct
                Check.Passed _ => true
              | Check.Failed _ => false)
 
+      (* Poly/ML 5.9.2 reads these decimals as half their value. *)
+      val () = checkString "toString 2^63" ("9223372036854775808.0", SexpPretty.toString (Real (Math.pow (2.0, 63.0))))
+      val () = check "reads 2.220446049250313e-16 exactly"
+                 (case mustParse "2.220446049250313e-16" of
+                      Real r => Real.== (r, Math.pow (2.0, ~52.0)) | _ => false)
     in () end
 end

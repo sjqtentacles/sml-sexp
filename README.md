@@ -47,7 +47,10 @@ Both functions handle:
 - `#| … |#` block comments (SRFI-30 style, nesting)
 - Integer literals (`42`, `-7`, large `IntInf` values)
 - Floating-point literals (`3.14`, `-1.5e3`)
+- `+inf.0`, `-inf.0` and `+nan.0` (R7RS) for the reals that are not finite
 - A token is a number only if all of it is one: `1+` and `12abc` are atoms
+- `|quoted atoms|` (R7RS): any text between bars is an atom, even `|42|` or `||`,
+  with the escapes `\|`, `\\`, `\"`, `\a`, `\b`, `\t`, `\n`, `\r` and `\xHH;`
 - String literals with standard escape sequences (`\n`, `\t`, `\r`, `\\`,
   `\"`, `\a`, `\b`, `\f`, `\v`, `\0`, `\xHH`, `\NNN`)
 - Quote abbreviations: `'x` → `Quote x`, `` `x `` → `Quasiquote x`,
@@ -71,7 +74,9 @@ end
 - **`toStringIndent n`** — multi-line representation, `n` spaces per nesting
   level.
 
-`toString (fromString s)` round-trips correctly for all forms listed above.
+`toString (fromString s)` round-trips correctly for all forms listed above, and
+so does any `sexp` built in code: an atom that would not read back as itself is
+printed between bars.
 
 ## Example
 
